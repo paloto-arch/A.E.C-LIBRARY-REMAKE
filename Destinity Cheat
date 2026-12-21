@@ -872,4 +872,4 @@ function getDirection(x, y) {
     }
 
     setTimeout(init, 2000); // espera a que el juego cargue antes de buscar el canvas
-}
+})();
