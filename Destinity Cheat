@@ -882,6 +882,9 @@ function runDebugScan() {
 
     let output = '';
     const seen = new Set();
+    // Estas propiedades "navegan hacia afuera" del iframe (apuntan al propio
+    // script, al padre, etc.) y provocan falsos positivos / loops.
+    const NAV_KEYS = new Set(['top', 'parent', 'self', 'opener', 'window', 'frameElement', 'globalThis', 'frames']);
 
     function scan(obj, path, depth) {
         if (depth > 3 || !obj || typeof obj !== 'object') return;
@@ -892,6 +895,7 @@ function runDebugScan() {
         try { keys = Object.keys(obj); } catch { return; }
 
         for (const key of keys) {
+            if (NAV_KEYS.has(key)) continue;
             let val;
             try { val = obj[key]; } catch { continue; }
             if (typeof val === 'function' &&
@@ -907,6 +911,7 @@ function runDebugScan() {
     output += '--- Buscando en gameFrame (top level) ---\n';
     try {
         for (const key of Object.getOwnPropertyNames(gameFrame)) {
+            if (NAV_KEYS.has(key)) continue;
             let val;
             try { val = gameFrame[key]; } catch { continue; }
             if (val && typeof val === 'object') {
