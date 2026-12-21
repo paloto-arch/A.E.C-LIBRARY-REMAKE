@@ -755,3 +755,129 @@ function getDirection(x, y) {
   return directions[sector];
 }
 
+
+///////////////////////////////////////// TRAYECTORIA DEL BALÓN /////////////////////////////////////////
+
+(function setupBallTrajectory() {
+    const trajectoryCanvas = document.createElement('canvas');
+    trajectoryCanvas.id = 'ball-trajectory-overlay';
+    trajectoryCanvas.style.position = 'absolute';
+    trajectoryCanvas.style.top = '0';
+    trajectoryCanvas.style.left = '0';
+    trajectoryCanvas.style.pointerEvents = 'none';
+    trajectoryCanvas.style.zIndex = '150'; // por encima de joystick/kick (z-index:100)
+    document.body.appendChild(trajectoryCanvas);
+
+    let ballHistory = [];
+    const MAX_HISTORY = 25;
+    let gameCanvas = null;
+    let hooked = false;
+
+    function findGameCanvas() {
+        try {
+            return gameFrame.document.querySelector('canvas');
+        } catch {
+            return null;
+        }
+    }
+
+    function resizeOverlay() {
+        if (!gameCanvas) return;
+        try {
+            const iframeEl = document.querySelector('.gameframe');
+            const iframeRect = iframeEl.getBoundingClientRect();
+            const canvasRectInIframe = gameCanvas.getBoundingClientRect();
+            trajectoryCanvas.style.left = (iframeRect.left + canvasRectInIframe.left) + 'px';
+            trajectoryCanvas.style.top = (iframeRect.top + canvasRectInIframe.top) + 'px';
+            trajectoryCanvas.width = canvasRectInIframe.width;
+            trajectoryCanvas.height = canvasRectInIframe.height;
+        } catch {}
+    }
+
+    function hookCanvasDrawing() {
+        if (hooked || !gameCanvas) return;
+        try {
+            // CLAVE: usar la clase CanvasRenderingContext2D del IFRAME (gameFrame),
+            // no la del documento principal, porque son realms distintos.
+            const ctx2d = gameFrame.CanvasRenderingContext2D.prototype;
+            const originalArc = ctx2d.arc;
+
+            ctx2d.arc = function(x, y, radius, ...rest) {
+                if (radius >= 5 && radius <= 12 && this.canvas === gameCanvas) {
+                    window.__haxballBallPos = { x, y, t: performance.now() };
+                }
+                return originalArc.call(this, x, y, radius, ...rest);
+            };
+            hooked = true;
+        } catch (e) {
+            console.log('No se pudo enganchar el canvas:', e);
+        }
+    }
+
+    function updateHistory() {
+        if (window.__haxballBallPos) {
+            const pos = window.__haxballBallPos;
+            const last = ballHistory[ballHistory.length - 1];
+            if (!last || last.x !== pos.x || last.y !== pos.y) {
+                ballHistory.push(pos);
+                if (ballHistory.length > MAX_HISTORY) ballHistory.shift();
+            }
+        }
+    }
+
+    function drawTrajectory() {
+        if (!trajectoryCanvas.width || !trajectoryCanvas.height) {
+            requestAnimationFrame(drawTrajectory);
+            return;
+        }
+        const ctx = trajectoryCanvas.getContext('2d');
+        ctx.clearRect(0, 0, trajectoryCanvas.width, trajectoryCanvas.height);
+
+        ballHistory.forEach((p, i) => {
+            ctx.globalAlpha = (i + 1) / ballHistory.length * 0.6;
+            ctx.fillStyle = 'yellow';
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+            ctx.fill();
+        });
+
+        if (ballHistory.length >= 2) {
+            const p1 = ballHistory[ballHistory.length - 2];
+            const p2 = ballHistory[ballHistory.length - 1];
+            const dt = p2.t - p1.t;
+            if (dt > 0) {
+                const vx = (p2.x - p1.x) / dt;
+                const vy = (p2.y - p1.y) / dt;
+                const futureMs = 400;
+                ctx.globalAlpha = 0.8;
+                ctx.strokeStyle = 'red';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(p2.x, p2.y);
+                ctx.lineTo(p2.x + vx * futureMs, p2.y + vy * futureMs);
+                ctx.stroke();
+            }
+        }
+        ctx.globalAlpha = 1;
+        requestAnimationFrame(drawTrajectory);
+    }
+
+    function init() {
+        try {
+            gameCanvas = findGameCanvas();
+            if (!gameCanvas) {
+                setTimeout(init, 1000);
+                return;
+            }
+            hookCanvasDrawing();
+            resizeOverlay();
+            window.addEventListener('resize', resizeOverlay);
+            setInterval(() => { updateHistory(); resizeOverlay(); }, 16);
+            drawTrajectory();
+        } catch (e) {
+            console.log('Error iniciando trayectoria:', e);
+        }
+    }
+
+    setTimeout(init, 2000);
+})();
