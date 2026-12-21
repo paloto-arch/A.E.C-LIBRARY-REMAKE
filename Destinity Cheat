@@ -431,7 +431,7 @@ function setupGameUI() {
     input.focus();
     input.value = msg;
 
-    input.dispatchEvent(new KeyboardEvent("keydown", {
+        input.dispatchEvent(new KeyboardEvent("keydown", {
         key: "Enter",
         bubbles: true,
         cancelable: true,
@@ -752,182 +752,117 @@ function getDirection(x, y) {
   return directions[sector];
 }
 
-///////////////////////////////////////// BALL TRAIL /////////////////////////////////////////
+///////////////////////////////////////// TRAYECTORIA DEL BALÓN /////////////////////////////////////////
 
-let trailCanvas, trailCtx;
-let ballTrail = [];
-const TRAIL_DURATION_MS = 1500;
-const TRAIL_MAX_POINTS = 60;
-let trailEnabled = true;
-let trailRAF;
-let cachedRoomObj = null;
+(function setupBallTrajectory() {
+    // Overlay para dibujar la estela y la predicción
+    const trajectoryCanvas = document.createElement('canvas');
+    trajectoryCanvas.id = 'ball-trajectory-overlay';
+    trajectoryCanvas.style.position = 'absolute';
+    trajectoryCanvas.style.top = '0';
+    trajectoryCanvas.style.left = '0';
+    trajectoryCanvas.style.pointerEvents = 'none';
+    trajectoryCanvas.style.zIndex = '50';
+    document.body.appendChild(trajectoryCanvas);
 
-function setupBallTrail() {
-    const gameCanvas = gameFrame.document.querySelector('canvas');
-    if (!gameCanvas) return;
+    let ballHistory = [];
+    const MAX_HISTORY = 25;
+    let gameCanvas = null;
 
-    trailCanvas = document.createElement('canvas');
-    trailCanvas.setAttribute('data-hook', 'ball-trail');
-    trailCanvas.style.cssText = 'position:absolute;top:0;left:0;pointer-events:none;z-index:15;';
-    gameCanvas.parentNode.style.position = gameCanvas.parentNode.style.position || 'relative';
-    gameCanvas.parentNode.appendChild(trailCanvas);
-    trailCtx = trailCanvas.getContext('2d');
-
-    resizeTrailCanvas(gameCanvas);
-    window.addEventListener('resize', () => resizeTrailCanvas(gameCanvas));
-
-    cancelAnimationFrame(trailRAF);
-    trailLoop();
-}
-
-function resizeTrailCanvas(gameCanvas) {
-    if (!trailCanvas) return;
-    trailCanvas.width = gameCanvas.clientWidth;
-    trailCanvas.height = gameCanvas.clientHeight;
-}
-
-function destroyBallTrail() {
-    cancelAnimationFrame(trailRAF);
-    if (trailCanvas) { trailCanvas.remove(); trailCanvas = null; }
-    ballTrail = [];
-}
-
-function trailLoop() {
-    trailRAF = requestAnimationFrame(trailLoop);
-    if (!trailEnabled || !trailCtx) return;
-
-    const pos = getBallScreenPos();
-    if (pos) ballTrail.push({ x: pos.x, y: pos.y, t: performance.now() });
-
-    const now = performance.now();
-    ballTrail = ballTrail.filter(p => now - p.t < TRAIL_DURATION_MS).slice(-TRAIL_MAX_POINTS);
-    drawTrail();
-}
-
-function drawTrail() {
-    trailCtx.clearRect(0, 0, trailCanvas.width, trailCanvas.height);
-    if (ballTrail.length < 2) return;
-
-    const now = performance.now();
-    for (let i = 1; i < ballTrail.length; i++) {
-        const prev = ballTrail[i - 1], curr = ballTrail[i];
-        const age = (now - curr.t) / TRAIL_DURATION_MS;
-        const alpha = Math.max(0, 1 - age);
-
-        trailCtx.beginPath();
-        trailCtx.moveTo(prev.x, prev.y);
-        trailCtx.lineTo(curr.x, curr.y);
-        trailCtx.strokeStyle = `rgba(255,215,0,${alpha})`;
-        trailCtx.lineWidth = 3 * (1 - age * 0.5);
-        trailCtx.lineCap = 'round';
-        trailCtx.stroke();
-    }
-}
-
-// ⚠️ Hay que ubicar el objeto del juego que guarda las posiciones de los discos.
-// La pelota suele ser el disc 0, pero el nombre real de este objeto dentro del
-// iframe depende de cómo esté minificado el cliente de Haxball.
-function getBallScreenPos() {
-    try {
-        const room = findRoomObject();
-        const ball = room?.getDiscProperties?.(0);
-        if (!ball) return null;
-        return worldToScreen(ball.x, ball.y);
-    } catch { return null; }
-}
-
-function findRoomObject() {
-    if (cachedRoomObj) return cachedRoomObj;
-    for (const key of Object.getOwnPropertyNames(gameFrame)) {
+    function findGameCanvas() {
+        // El canvas del juego vive dentro del iframe .gameframe
         try {
-            const val = gameFrame[key];
-            if (val && typeof val.getDiscProperties === 'function') {
-                cachedRoomObj = val;
-                return val;
-            }
-        } catch {}
+            return gameFrame.document.querySelector('canvas');
+        } catch {
+            return null;
+        }
     }
-    return null;
-}
 
-function worldToScreen(x, y) {
-    // Placeholder: ajustar según el zoom/cámara real del canvas del juego
-    return { x: trailCanvas.width / 2 + x, y: trailCanvas.height / 2 - y };
-}
+    function resizeOverlay() {
+        if (!gameCanvas) return;
+        const rect = gameCanvas.getBoundingClientRect();
+        trajectoryCanvas.style.left = rect.left + 'px';
+        trajectoryCanvas.style.top = rect.top + 'px';
+        trajectoryCanvas.width = rect.width;
+        trajectoryCanvas.height = rect.height;
+    }
 
-///////////////////////////////////////// DEBUG OVERLAY /////////////////////////////////////////
+    function hookCanvasDrawing() {
+        const ctx2d = CanvasRenderingContext2D.prototype;
+        const originalArc = ctx2d.arc;
 
-let debugPanel, debugBtn;
-
-function setupDebugOverlay() {
-    if (debugBtn) return; // ya existe
-
-    debugBtn = document.createElement('button');
-    debugBtn.setAttribute('data-hook', 'debug-btn');
-    debugBtn.innerHTML = '🔍';
-    debugBtn.style.cssText = 'position:fixed;top:10px;right:10px;z-index:9999;width:44px;height:44px;border-radius:50%;background:#7c3aed;color:white;font-size:1.2rem;border:none;opacity:0.85;';
-    document.body.appendChild(debugBtn);
-
-    debugPanel = document.createElement('div');
-    debugPanel.setAttribute('data-hook', 'debug-panel');
-    debugPanel.style.cssText = 'position:fixed;top:60px;right:10px;left:10px;max-height:70vh;overflow-y:auto;background:#1a2125;color:#ecf0f3;font-size:0.7rem;font-family:monospace;padding:10px;border-radius:8px;z-index:9999;display:none;white-space:pre-wrap;word-break:break-all;';
-    document.body.appendChild(debugPanel);
-
-    debugBtn.addEventListener('click', runDebugScan);
-}
-
-function runDebugScan() {
-    debugPanel.style.display = debugPanel.style.display === 'none' ? 'block' : 'none';
-    if (debugPanel.style.display === 'none') return;
-
-    let output = '';
-    const seen = new Set();
-    // Estas propiedades "navegan hacia afuera" del iframe (apuntan al propio
-    // script, al padre, etc.) y provocan falsos positivos / loops.
-    const NAV_KEYS = new Set(['top', 'parent', 'self', 'opener', 'window', 'frameElement', 'globalThis', 'frames']);
-
-    function scan(obj, path, depth) {
-        if (depth > 3 || !obj || typeof obj !== 'object') return;
-        if (seen.has(obj)) return;
-        seen.add(obj);
-
-        let keys;
-        try { keys = Object.keys(obj); } catch { return; }
-
-        for (const key of keys) {
-            if (NAV_KEYS.has(key)) continue;
-            let val;
-            try { val = obj[key]; } catch { continue; }
-            if (typeof val === 'function' &&
-                /getDisc|getPlayer|getBall|discProperties/i.test(key)) {
-                output += `✅ CANDIDATO: ${path}.${key}  (función)\n`;
+        ctx2d.arc = function(x, y, radius, ...rest) {
+            // Ajusta este rango si la pelota no se detecta bien (radio típico ~5-12px en HaxBall)
+            if (radius >= 5 && radius <= 12 && this.canvas === gameCanvas) {
+                window.__haxballBallPos = { x, y, t: performance.now() };
             }
-            if (val && typeof val === 'object' && depth < 3) {
-                scan(val, path + '.' + key, depth + 1);
+            return originalArc.call(this, x, y, radius, ...rest);
+        };
+    }
+
+    function updateHistory() {
+        if (window.__haxballBallPos) {
+            const pos = window.__haxballBallPos;
+            const last = ballHistory[ballHistory.length - 1];
+            // Evita duplicados si el frame no cambió
+            if (!last || last.x !== pos.x || last.y !== pos.y) {
+                ballHistory.push(pos);
+                if (ballHistory.length > MAX_HISTORY) ballHistory.shift();
             }
         }
     }
 
-    output += '--- Buscando en gameFrame (top level) ---\n';
-    try {
-        for (const key of Object.getOwnPropertyNames(gameFrame)) {
-            if (NAV_KEYS.has(key)) continue;
-            let val;
-            try { val = gameFrame[key]; } catch { continue; }
-            if (val && typeof val === 'object') {
-                scan(val, 'gameFrame.' + key, 0);
+    function drawTrajectory() {
+        if (!trajectoryCanvas.width || !trajectoryCanvas.height) {
+            requestAnimationFrame(drawTrajectory);
+            return;
+        }
+        const ctx = trajectoryCanvas.getContext('2d');
+        ctx.clearRect(0, 0, trajectoryCanvas.width, trajectoryCanvas.height);
+
+        // Estela de posiciones pasadas
+        ballHistory.forEach((p, i) => {
+            ctx.globalAlpha = (i + 1) / ballHistory.length * 0.6;
+            ctx.fillStyle = 'yellow';
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+            ctx.fill();
+        });
+
+        // Línea de predicción simple (extrapolación lineal con las últimas 2 posiciones)
+        if (ballHistory.length >= 2) {
+            const p1 = ballHistory[ballHistory.length - 2];
+            const p2 = ballHistory[ballHistory.length - 1];
+            const dt = p2.t - p1.t;
+            if (dt > 0) {
+                const vx = (p2.x - p1.x) / dt;
+                const vy = (p2.y - p1.y) / dt;
+                const futureMs = 400; // qué tan lejos "predice" (ajustable)
+                ctx.globalAlpha = 0.8;
+                ctx.strokeStyle = 'red';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(p2.x, p2.y);
+                ctx.lineTo(p2.x + vx * futureMs, p2.y + vy * futureMs);
+                ctx.stroke();
             }
         }
-    } catch (e) {
-        output += 'Error escaneando gameFrame: ' + e.message + '\n';
+        ctx.globalAlpha = 1;
+        requestAnimationFrame(drawTrajectory);
     }
 
-    if (output.indexOf('CANDIDATO') === -1) {
-        output += '\n⚠️ No se encontraron candidatos obvios.\n';
-        output += 'Probá tocar este botón ESTANDO DENTRO de una sala jugando.\n';
+    function init() {
+        gameCanvas = findGameCanvas();
+        if (!gameCanvas) {
+            setTimeout(init, 1000); // reintenta si aún no cargó el canvas
+            return;
+        }
+        hookCanvasDrawing();
+        resizeOverlay();
+        window.addEventListener('resize', resizeOverlay);
+        setInterval(() => { updateHistory(); resizeOverlay(); }, 16);
+        drawTrajectory();
     }
 
-    debugPanel.textContent = output;
-}
-
- 
+    setTimeout(init, 2000); // espera a que el juego cargue antes de buscar el canvas
+})();
