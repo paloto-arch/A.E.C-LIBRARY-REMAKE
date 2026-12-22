@@ -441,7 +441,7 @@ function setupGameUI() {
     input.focus();
     input.value = msg;
 
-        input.dispatchEvent(new KeyboardEvent("keydown", {
+    input.dispatchEvent(new KeyboardEvent("keydown", {
         key: "Enter",
         bubbles: true,
         cancelable: true,
