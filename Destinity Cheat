@@ -94,6 +94,7 @@ let canResetJoystick = true;
 let lastMessage;
 let joystick;
 let kickButton;
+let isTouching = false;
 
 ///////////////////////////////////////// MAIN /////////////////////////////////////////
 
@@ -122,6 +123,7 @@ function init() {
     setupCountryFilter();
     setupControls();
     setupCopyright(true);
+    setupDebugOverlay();
     hideButtons.remove();
 
     //Mutation observer
@@ -134,7 +136,7 @@ function init() {
     try { updateUI() } catch {}
     observer.observe(body, config);
 
-    gameFrame.head.innerHTML += "<style>button{display: }</style>";
+    gameFrame.document.head.innerHTML += "<style>button{display: }</style>";
     aboutHandler.setAttribute('data-hook', 'about');
     aboutHandler.style.cssText = 'background: #1a2125; position: absolute; width: 100%; height: 100%; display: none; justify-content: center; flex-direction: column; align-items: center; margin: 0;';
     aboutHandler.innerHTML = '<div class="dialog basic-dialog" style="max-width: 50%;"><h1>About us</h1><p>We are Vixel Dev, a small development studio that wants the Haxball community to grow, without hurting its owners. We do not monetize this application, as it is free and contains no ads. </p><p>We want to thank @basro for creating this game, and we hope not to disturb with this port. </p><p></p><p>To contact us:</p><p>E-mail: vixeldev@gmail.com</p><p>Instragram: @haxballmobile</p><div class="buttons"><button data-hook="closeabout">Close</button></div></div>';
@@ -229,6 +231,7 @@ function updateUI() {
         if (!getByDataHook('aboutbtn')) createAboutButton();
         if (getByDataHook('count')) getByDataHook('count').remove();
         showControls(false);
+        destroyBallTrail();
     } else if (body.querySelector('.create-room-view')) {
         //Create room
         copyright(true);
@@ -261,6 +264,7 @@ function updateUI() {
             copyright(false);
             showControls(true);
             setupGameUI();
+            setupBallTrail();
             resetJoystick();
             canResetJoystick = false;
         }
@@ -421,14 +425,13 @@ function setupGameUI() {
 }
 
 ///////////////////////////////////////// CHAT /////////////////////////////////////////
-
-function prefabMessage(msg) {
+ function prefabMessage(msg) {
     const chatbox = body.querySelector('.chatbox-view');
     const input = chatbox.querySelector('input');
     input.focus();
     input.value = msg;
 
-    input.dispatchEvent(new KeyboardEvent("keydown", {
+        input.dispatchEvent(new KeyboardEvent("keydown", {
         key: "Enter",
         bubbles: true,
         cancelable: true,
@@ -469,314 +472,6 @@ function chatToggle() {
     if (inputStyle.display == 'block') {
         chat.querySelector('input').focus();
     }
-}
-
-///////////////////////////////////////// BALL TRAIL /////////////////////////////////////////
-
-const TRAIL_DEFAULTS = {
-    on: true, steps: 150, damp: 0.99, rest: 0.75, width: 2,
-    dots: true, hud: true, color: '#00e5ff', bounds: null
-};
-let trailCfg = Object.assign({}, TRAIL_DEFAULTS, JSON.parse(localStorage.getItem('trail_cfg') || '{}'));
-const saveTrailCfg = () => localStorage.setItem('trail_cfg', JSON.stringify(trailCfg));
-
-let trailReady = false;
-let trailCanvas, trailCtx, trailScratch, trailSctx;
-let trailGame = null, trailBall = null, trailLast = null, trailLoopId = 0;
-let trailCalib = false, trailCalibPts = [], trailFails = 0, trailWarned = false;
-let trailOptions = null;
-
-const tClamp = (v, a, b) => v < a ? a : v > b ? b : v;
-
-function findGameCanvas() {
-    const list = Array.from(gameFrame.document.querySelectorAll('canvas'))
-        .filter(c => c.width > 50 && c.height > 50);
-    return list.sort((a, b) => b.width * b.height - a.width * a.height)[0] || null;
-}
-
-function trailResize() {
-    if (!trailCanvas) return;
-    const d = Math.min(window.devicePixelRatio || 1, 2);
-    trailCanvas.width = gameFrame.innerWidth * d;
-    trailCanvas.height = gameFrame.innerHeight * d;
-    trailCanvas.style.width = gameFrame.innerWidth + 'px';
-    trailCanvas.style.height = gameFrame.innerHeight + 'px';
-    trailCtx.setTransform(d, 0, 0, d, 0, 0);
-}
-
-function hookTrailRaf() {
-    const w = gameFrame;
-    if (w.__trailRafOrig) return;
-    w.__trailRafOrig = w.requestAnimationFrame;
-    const orig = w.__trailRafOrig.bind(w);
-    w.requestAnimationFrame = cb => orig(t => { try { cb(t); } finally { trailCapture(); } });
-}
-
-function unhookTrailRaf() {
-    const w = gameFrame;
-    if (!w.__trailRafOrig) return;
-    w.requestAnimationFrame = w.__trailRafOrig;
-    delete w.__trailRafOrig;
-}
-
-function setupBallTrail() {
-    if (trailReady) return;
-    const doc = gameFrame.document;
-    if (!doc || !doc.body) return;
-    trailReady = true;
-
-    trailCanvas = doc.createElement('canvas');
-    trailCanvas.style.cssText = 'position:fixed;inset:0;z-index:15;pointer-events:none;touch-action:none';
-    doc.documentElement.appendChild(trailCanvas);
-    trailCtx = trailCanvas.getContext('2d');
-
-    trailScratch = doc.createElement('canvas');
-    trailSctx = trailScratch.getContext('2d', { willReadFrequently: true });
-
-    trailCanvas.addEventListener('pointerdown', function(e) { if (trailCalib) trailCalibTap(e); });
-
-    hookTrailRaf();
-    trailResize();
-    gameFrame.addEventListener('resize', trailResize);
-    trailLoop();
-}
-
-function destroyBallTrail() {
-    if (!trailReady) return;
-    trailReady = false;
-    cancelAnimationFrame(trailLoopId);
-    unhookTrailRaf();
-    gameFrame.removeEventListener('resize', trailResize);
-    if (trailCanvas) trailCanvas.remove();
-    if (trailOptions) { trailOptions.remove(); trailOptions = null; }
-    trailCanvas = trailCtx = trailScratch = trailSctx = null;
-    trailGame = null; trailBall = null; trailLast = null;
-    trailCalib = false; trailCalibPts = [];
-}
-
-function trailToggle() {
-    trailCfg.on = !trailCfg.on;
-    saveTrailCfg();
-    const b = getByDataHook('trail-toggle');
-    if (b) b.style.opacity = trailCfg.on ? 1 : 0.4;
-}
-
-function trailCapture() {
-    if (!trailReady || !trailCfg.on || trailCalib || !trailCfg.bounds) return;
-    if (!trailGame || !trailGame.isConnected) trailGame = findGameCanvas();
-    if (!trailGame) return;
-
-    const rect = trailGame.getBoundingClientRect();
-    if (rect.width < 100 || rect.height < 100) return;
-
-    const w = trailGame.width, h = trailGame.height;
-    if (trailScratch.width !== w || trailScratch.height !== h) {
-        trailScratch.width = w;
-        trailScratch.height = h;
-    }
-    trailSctx.drawImage(trailGame, 0, 0);
-
-    const kx = w / rect.width, ky = h / rect.height;
-    const b = trailCfg.bounds;
-    const x0 = tClamp((b.minX - rect.left) * kx, 0, w - 1) | 0;
-    const y0 = tClamp((b.minY - rect.top) * ky, 0, h - 1) | 0;
-    const bw = tClamp((b.maxX - b.minX) * kx, 1, w - x0) | 0;
-    const bh = tClamp((b.maxY - b.minY) * ky, 1, h - y0) | 0;
-    if (bw < 4 || bh < 4) return;
-
-    let data;
-    try { data = trailSctx.getImageData(x0, y0, bw, bh).data; } catch (err) { return; }
-
-    // primera pasada: centroide de todo lo blanco
-    let sx = 0, sy = 0, n = 0;
-    for (let i = 0; i < data.length; i += 4) {
-        if (data[i] > 232 && data[i + 1] > 232 && data[i + 2] > 232) {
-            const p = i >> 2;
-            sx += p % bw; sy += (p / bw) | 0; n++;
-        }
-    }
-    if (n < 25 || n > 8000) {
-        trailFails++;
-        if (trailFails > 90) { trailLast = null; trailBall = null; }
-        return;
-    }
-    trailFails = 0;
-
-    // segunda pasada: refinar alrededor del primer centroide (descarta redes y HUD)
-    const c1x = sx / n, c1y = sy / n;
-    const lim = 70 * kx;
-    let sx2 = 0, sy2 = 0, n2 = 0;
-    for (let i = 0; i < data.length; i += 4) {
-        if (data[i] > 232 && data[i + 1] > 232 && data[i + 2] > 232) {
-            const p = i >> 2;
-            const px = p % bw, py = (p / bw) | 0;
-            if (Math.abs(px - c1x) > lim || Math.abs(py - c1y) > lim) continue;
-            sx2 += px; sy2 += py; n2++;
-        }
-    }
-    if (n2 < 20) return;
-
-    const cx = rect.left + (x0 + sx2 / n2) / kx;
-    const cy = rect.top + (y0 + sy2 / n2) / ky;
-    const r = Math.sqrt(n2 / Math.PI) / kx;
-
-    if (!trailLast) { trailLast = { x: cx, y: cy }; return; }
-    const vx = cx - trailLast.x, vy = cy - trailLast.y;
-    if (Math.hypot(vx, vy) > 260) { trailLast = { x: cx, y: cy }; return; }
-
-    if (!trailBall) trailBall = { x: cx, y: cy, vx: 0, vy: 0, r: r };
-    trailBall.vx = trailBall.vx * 0.5 + vx * 0.5;
-    trailBall.vy = trailBall.vy * 0.5 + vy * 0.5;
-    trailBall.x = cx; trailBall.y = cy; trailBall.r = r;
-    trailLast = { x: cx, y: cy };
-}
-
-function trailSimulate(x, y, vx, vy, r) {
-    const b = trailCfg.bounds;
-    if (!b) return null;
-    const pts = [];
-    let bounces = 0;
-    for (let i = 0; i < trailCfg.steps && bounces <= 3; i++) {
-        vx *= trailCfg.damp; vy *= trailCfg.damp;
-        x += vx; y += vy;
-        if (x - r < b.minX) { x = b.minX + r; vx = -vx * trailCfg.rest; bounces++; }
-        if (x + r > b.maxX) { x = b.maxX - r; vx = -vx * trailCfg.rest; bounces++; }
-        if (y - r < b.minY) { y = b.minY + r; vy = -vy * trailCfg.rest; bounces++; }
-        if (y + r > b.maxY) { y = b.maxY - r; vy = -vy * trailCfg.rest; bounces++; }
-        pts.push({ x: x, y: y, bounce: false });
-        if (Math.hypot(vx, vy) < 0.3) break;
-    }
-    if (pts.length) pts[0].bounce = bounces > 0;
-    return pts;
-}
-
-function trailDraw() {
-    if (!trailCtx) return;
-    trailCtx.clearRect(0, 0, gameFrame.innerWidth, gameFrame.innerHeight);
-
-    if (trailCfg.bounds && (trailCfg.hud || trailCalib)) {
-        const b = trailCfg.bounds;
-        trailCtx.strokeStyle = 'rgba(255,255,255,.22)';
-        trailCtx.lineWidth = 1;
-        trailCtx.strokeRect(b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY);
-    }
-
-    if (!trailCfg.on || !trailBall || !trailCfg.bounds) return;
-
-    const pts = trailSimulate(trailBall.x, trailBall.y, trailBall.vx, trailBall.vy, trailBall.r);
-    if (pts && pts.length > 1) {
-        trailCtx.strokeStyle = trailCfg.color;
-        trailCtx.lineWidth = trailCfg.width;
-        trailCtx.lineJoin = 'round';
-        trailCtx.beginPath();
-        trailCtx.moveTo(trailBall.x, trailBall.y);
-        for (let i = 0; i < pts.length; i++) trailCtx.lineTo(pts[i].x, pts[i].y);
-        trailCtx.stroke();
-
-        if (trailCfg.dots) {
-            trailCtx.fillStyle = trailCfg.color;
-            for (let i = 0; i < pts.length; i += 7) {
-                trailCtx.globalAlpha = 1 - i / pts.length;
-                trailCtx.beginPath();
-                trailCtx.arc(pts[i].x, pts[i].y, 1.6, 0, 7);
-                trailCtx.fill();
-            }
-            trailCtx.globalAlpha = 1;
-        }
-
-        const firstBounce = pts.find(p => p.bounce);
-        if (firstBounce) {
-            trailCtx.strokeStyle = '#ffd54f';
-            trailCtx.lineWidth = 2;
-            trailCtx.beginPath();
-            trailCtx.arc(firstBounce.x, firstBounce.y, 8, 0, 7);
-            trailCtx.stroke();
-        }
-    }
-
-    trailCtx.fillStyle = trailCfg.color;
-    trailCtx.beginPath();
-    trailCtx.arc(trailBall.x, trailBall.y, 3, 0, 7);
-    trailCtx.fill();
-}
-
-function trailLoop() {
-    trailLoopId = requestAnimationFrame(trailLoop);
-    trailDraw();
-    if (trailReady && trailCfg.on && !trailCfg.bounds && !trailWarned) {
-        trailWarned = true;
-        prefabMessage("Trajectory: calibrate the field (long press the icon)");
-    }
-}
-
-function trailCalibTap(e) {
-    trailCalibPts.push({ x: e.clientX, y: e.clientY });
-    if (trailCalibPts.length < 2) return;
-    trailCfg.bounds = {
-        minX: Math.min(trailCalibPts[0].x, trailCalibPts[1].x),
-        minY: Math.min(trailCalibPts[0].y, trailCalibPts[1].y),
-        maxX: Math.max(trailCalibPts[0].x, trailCalibPts[1].x),
-        maxY: Math.max(trailCalibPts[0].y, trailCalibPts[1].y)
-    };
-    saveTrailCfg();
-    trailCalib = false;
-    trailCalibPts = [];
-    trailCanvas.style.pointerEvents = 'none';
-}
-
-function trailPanel() {
-    if (!trailReady) return;
-    if (trailOptions) { trailOptions.remove(); trailOptions = null; return; }
-
-    const p = document.createElement('div');
-    p.className = 'input-options';
-    p.innerHTML = '<div class="dialog settings-view" style="height:min-content">' +
-        '<h1>Trajectory</h1>' +
-        '<button data-hook="closettrail" style="position:absolute;top:12px;right:10px">Back</button>' +
-        '<div class="tabcontents"><div class="section selected" style="flex-direction:column;align-items:stretch;gap:10px">' +
-        '<div class="option-row"><div style="margin-right:10px;flex:1;min-width:60px">Range</div><div style="width:45px" data-out="steps"></div><input class="slider" data-k="steps" type="range" min="40" max="300"></div>' +
-        '<div class="option-row"><div style="margin-right:10px;flex:1;min-width:60px">Friction</div><div style="width:45px" data-out="damp"></div><input class="slider" data-k="damp" type="range" min="0.95" max="0.999" step="0.001"></div>' +
-        '<div class="option-row"><div style="margin-right:10px;flex:1;min-width:60px">Bounce</div><div style="width:45px" data-out="rest"></div><input class="slider" data-k="rest" type="range" min="0.2" max="1" step="0.01"></div>' +
-        '<div class="option-row"><div style="margin-right:10px;flex:1;min-width:60px">Width</div><div style="width:45px" data-out="width"></div><input class="slider" data-k="width" type="range" min="1" max="6" step="0.5"></div>' +
-        '<div class="option-row"><div style="margin-right:10px;flex:1">Dots</div><input type="checkbox" data-k="dots" style="width:auto"></div>' +
-        '<div class="option-row"><div style="margin-right:10px;flex:1">Field box</div><input type="checkbox" data-k="hud" style="width:auto"></div>' +
-        '<br><button data-hook="caltrail">Calibrate field</button>' +
-        '<button data-hook="resettrail" style="margin-top:8px">Reset</button>' +
-        '</div></div></div>';
-
-    body.parentNode.appendChild(p);
-    trailOptions = p;
-
-    p.querySelector('[data-hook="closettrail"]').addEventListener('click', function() { p.remove(); trailOptions = null; });
-
-    p.querySelectorAll('[data-k]').forEach(function(el) {
-        const k = el.dataset.k;
-        if (el.type === 'checkbox') el.checked = !!trailCfg[k];
-        else el.value = trailCfg[k];
-        const out = p.querySelector('[data-out="' + k + '"]');
-        if (out) out.textContent = trailCfg[k];
-        el.addEventListener('input', function() {
-            trailCfg[k] = el.type === 'checkbox' ? el.checked : parseFloat(el.value);
-            if (out) out.textContent = trailCfg[k];
-            saveTrailCfg();
-        });
-    });
-
-    p.querySelector('[data-hook="caltrail"]').addEventListener('click', function() {
-        trailCalib = true;
-        trailCalibPts = [];
-        trailCanvas.style.pointerEvents = 'auto';
-        p.remove();
-        trailOptions = null;
-        prefabMessage("Trajectory: tap top-left corner, then bottom-right corner");
-    });
-
-    p.querySelector('[data-hook="resettrail"]').addEventListener('click', function() {
-        trailCfg = Object.assign({}, TRAIL_DEFAULTS);
-        saveTrailCfg();
-        p.remove();
-        trailOptions = null;
-    });
 }
 
 ///////////////////////////////////////// CONTROLS /////////////////////////////////////////
@@ -909,12 +604,6 @@ function emulateKeys(str) {
     } catch {
 
     }
-}
-
-function kick(str) {
-    try {
-        gameFrame.document.dispatchEvent(new KeyboardEvent(str, { code: "KeyX" }));
-    } catch {}
 }
 
 function setupControls() {
@@ -1062,3 +751,180 @@ function getDirection(x, y) {
   const directions = ["d", "sd", "s", "sa", "a", "aw", "w", "wd"];
   return directions[sector];
 }
+
+
+///////////////////////////////////////// TRAYECTORIA DEL BALÓN (CON REBOTES) /////////////////////////////////////////
+
+(function setupBallTrajectory() {
+    const trajectoryCanvas = document.createElement('canvas');
+    trajectoryCanvas.id = 'ball-trajectory-overlay';
+    trajectoryCanvas.style.position = 'absolute';
+    trajectoryCanvas.style.top = '0';
+    trajectoryCanvas.style.left = '0';
+    trajectoryCanvas.style.pointerEvents = 'none';
+    trajectoryCanvas.style.zIndex = '150';
+    document.body.appendChild(trajectoryCanvas);
+
+    let ballHistory = [];
+    const MAX_HISTORY = 25;
+    let gameCanvas = null;
+    let hooked = false;
+
+    function findGameCanvas() {
+        try {
+            return gameFrame.document.querySelector('canvas');
+        } catch {
+            return null;
+        }
+    }
+
+    function resizeOverlay() {
+        if (!gameCanvas) return;
+        try {
+            const iframeEl = document.querySelector('.gameframe');
+            const iframeRect = iframeEl.getBoundingClientRect();
+            const canvasRectInIframe = gameCanvas.getBoundingClientRect();
+            trajectoryCanvas.style.left = (iframeRect.left + canvasRectInIframe.left) + 'px';
+            trajectoryCanvas.style.top = (iframeRect.top + canvasRectInIframe.top) + 'px';
+            trajectoryCanvas.width = canvasRectInIframe.width;
+            trajectoryCanvas.height = canvasRectInIframe.height;
+        } catch {}
+    }
+
+    function hookCanvasDrawing() {
+        if (hooked || !gameCanvas) return;
+        try {
+            const ctx2d = gameFrame.CanvasRenderingContext2D.prototype;
+            const originalArc = ctx2d.arc;
+
+            ctx2d.arc = function(x, y, radius, ...rest) {
+                if (radius >= 5 && radius <= 12 && this.canvas === gameCanvas) {
+                    window.__haxballBallPos = { x, y, t: performance.now() };
+                }
+                return originalArc.call(this, x, y, radius, ...rest);
+            };
+            hooked = true;
+        } catch (e) {
+            console.log('No se pudo enganchar el canvas:', e);
+        }
+    }
+
+    function updateHistory() {
+        if (window.__haxballBallPos) {
+            const pos = window.__haxballBallPos;
+            const last = ballHistory[ballHistory.length - 1];
+            if (!last || last.x !== pos.x || last.y !== pos.y) {
+                ballHistory.push(pos);
+                if (ballHistory.length > MAX_HISTORY) ballHistory.shift();
+            }
+        }
+    }
+
+    // Calcula los segmentos de una línea que rebota (reflexión especular)
+    // dentro de una caja de ancho w y alto h, partiendo de (x,y) en dirección
+    // (dx,dy), hasta recorrer una distancia total maxDist.
+    function computeBouncePath(x, y, dx, dy, w, h, maxDist) {
+        const segments = [];
+        const speed = Math.hypot(dx, dy);
+        if (speed < 0.0001) return segments;
+
+        let vx = dx / speed;
+        let vy = dy / speed;
+        let cx = x, cy = y;
+        let remaining = maxDist;
+        let bounces = 0;
+
+        while (remaining > 0.5 && bounces < 8) {
+            let tx = Infinity, ty = Infinity;
+            if (vx > 0) tx = (w - cx) / vx;
+            else if (vx < 0) tx = (0 - cx) / vx;
+            if (vy > 0) ty = (h - cy) / vy;
+            else if (vy < 0) ty = (0 - cy) / vy;
+
+            const t = Math.min(tx, ty, remaining);
+            const nx = cx + vx * t;
+            const ny = cy + vy * t;
+            segments.push({ x1: cx, y1: cy, x2: nx, y2: ny });
+
+            remaining -= t;
+            cx = nx; cy = ny;
+            if (remaining <= 0.5) break;
+
+            if (Math.abs(t - tx) < 1e-6) vx = -vx;
+            if (Math.abs(t - ty) < 1e-6) vy = -vy;
+            bounces++;
+        }
+        return segments;
+    }
+
+    function drawTrajectory() {
+        if (!trajectoryCanvas.width || !trajectoryCanvas.height) {
+            requestAnimationFrame(drawTrajectory);
+            return;
+        }
+        const ctx = trajectoryCanvas.getContext('2d');
+        ctx.clearRect(0, 0, trajectoryCanvas.width, trajectoryCanvas.height);
+
+        // Estela de posiciones pasadas
+        ballHistory.forEach((p, i) => {
+            ctx.globalAlpha = (i + 1) / ballHistory.length * 0.6;
+            ctx.fillStyle = 'yellow';
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+            ctx.fill();
+        });
+
+        // Predicción con rebotes (extrapolación + reflexión en los bordes)
+        if (ballHistory.length >= 2) {
+            const p1 = ballHistory[ballHistory.length - 2];
+            const p2 = ballHistory[ballHistory.length - 1];
+            const dt = p2.t - p1.t;
+            if (dt > 0) {
+                const vx = (p2.x - p1.x) / dt;
+                const vy = (p2.y - p1.y) / dt;
+                const reachMs = 700; // cuánto tiempo "hacia adelante" predice en total (ajustable)
+                const speed = Math.hypot(vx, vy);
+
+                if (speed > 0.0005) { // evita predecir si la pelota está prácticamente quieta
+                    const totalDist = speed * reachMs;
+                    const segments = computeBouncePath(
+                        p2.x, p2.y, vx, vy,
+                        trajectoryCanvas.width, trajectoryCanvas.height,
+                        totalDist
+                    );
+                    ctx.lineWidth = 2;
+                    segments.forEach((seg, i) => {
+                        // cada rebote se dibuja un poco más tenue que el anterior
+                        ctx.globalAlpha = Math.max(0.25, 0.8 - i * 0.15);
+                        ctx.strokeStyle = i === 0 ? 'red' : 'orange';
+                        ctx.beginPath();
+                        ctx.moveTo(seg.x1, seg.y1);
+                        ctx.lineTo(seg.x2, seg.y2);
+                        ctx.stroke();
+                    });
+                }
+            }
+        }
+        ctx.globalAlpha = 1;
+        requestAnimationFrame(drawTrajectory);
+    }
+
+    function init() {
+        try {
+            gameCanvas = findGameCanvas();
+            if (!gameCanvas) {
+                setTimeout(init, 1000);
+                return;
+            }
+            hookCanvasDrawing();
+            resizeOverlay();
+            window.addEventListener('resize', resizeOverlay);
+            setInterval(() => { updateHistory(); resizeOverlay(); }, 16);
+            drawTrajectory();
+        } catch (e) {
+            console.log('Error iniciando trayectoria:', e);
+        }
+    }
+
+    setTimeout(init, 2000);
+})();
