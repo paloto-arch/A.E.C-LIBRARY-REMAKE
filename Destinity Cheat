@@ -96,6 +96,185 @@ let joystick;
 let kickButton;
 let isTouching = false;
 
+///////////////////////////////////////// PREDICTOR /////////////////////////////////////////
+
+let predictorEnabled = localStorage.getItem("predictor") === "1";
+let predictorCanvas = null;
+let predictorLoopId = null;
+let predictorFrame = 0;
+let predictorBalls = [];
+let predictorPlayers = [];
+let predictorHooked = false;
+
+const PREDICT_LENGTH = 340;   // largo de la línea (unidades del juego)
+const PREDICT_CONTACT = 5;    // margen extra para considerar "en contacto"
+const PREDICT_COLOR = "rgba(90,225,255,0.9)";
+
+function getGameCanvas() {
+    try {
+        return gameFrame.document.querySelector('.game-state-view > canvas');
+    } catch (e) {
+        return null;
+    }
+}
+
+function hookPredictorArc() {
+    if (predictorHooked) return;
+    try {
+        const proto = gameFrame.CanvasRenderingContext2D.prototype;
+        const original = proto.arc;
+        proto.arc = function (x, y, r, start, end, ccw) {
+            if (predictorCanvas && r > 0) {
+                try {
+                    const m = this.getTransform();
+                    const scale = m.a;
+                    if (scale > 0.05) {
+                        const worldRadius = r / scale;
+                        if (worldRadius > 6 && worldRadius < 19) {
+                            const rec = {
+                                x: m.a * x + m.c * y + m.e,
+                                y: m.d * y + m.f,
+                                r: r,
+                                scale: scale,
+                                fill: String(this.fillStyle),
+                                frame: predictorFrame
+                            };
+                            if (worldRadius < 12.5) predictorBalls.push(rec);
+                            else if (worldRadius > 13.5) predictorPlayers.push(rec);
+                        }
+                    }
+                } catch (e) {}
+            }
+            return original.apply(this, arguments);
+        };
+        predictorHooked = true;
+    } catch (e) {}
+}
+
+function setupPredictor() {
+    if (!predictorCanvas) {
+        predictorCanvas = gameFrame.document.createElement("canvas");
+        predictorCanvas.id = "predictor-overlay";
+        predictorCanvas.style.cssText = "position:fixed;left:0;top:0;pointer-events:none;z-index:9;opacity:.95";
+    }
+    if (!predictorCanvas.isConnected) {
+        gameFrame.document.body.appendChild(predictorCanvas);
+    }
+    hookPredictorArc();
+    if (predictorLoopId === null) {
+        predictorLoopId = gameFrame.requestAnimationFrame(predictorLoop);
+    }
+}
+
+function destroyPredictor() {
+    if (predictorLoopId !== null) {
+        try { gameFrame.cancelAnimationFrame(predictorLoopId); } catch (e) {}
+        predictorLoopId = null;
+    }
+    if (predictorCanvas) {
+        predictorCanvas.remove();
+        predictorCanvas = null;
+    }
+    predictorBalls = [];
+    predictorPlayers = [];
+}
+
+function setupBallTrail() { setupPredictor(); }
+function destroyBallTrail() { destroyPredictor(); }
+
+function predictorLoop() {
+    predictorLoopId = gameFrame.requestAnimationFrame(predictorLoop);
+    predictorFrame++;
+    if (!predictorCanvas) return;
+
+    const canvas = getGameCanvas();
+    if (!canvas || !canvas.isConnected) {
+        predictorBalls = [];
+        predictorPlayers = [];
+        return;
+    }
+
+    const rect = canvas.getBoundingClientRect();
+    if (predictorCanvas.width !== canvas.width) predictorCanvas.width = canvas.width;
+    if (predictorCanvas.height !== canvas.height) predictorCanvas.height = canvas.height;
+    predictorCanvas.style.width = rect.width + "px";
+    predictorCanvas.style.height = rect.height + "px";
+    predictorCanvas.style.left = rect.left + "px";
+    predictorCanvas.style.top = rect.top + "px";
+
+    const ctx = predictorCanvas.getContext("2d");
+    ctx.clearRect(0, 0, predictorCanvas.width, predictorCanvas.height);
+
+    const newest = predictorFrame - 3;
+    predictorBalls = predictorBalls.filter(b => b.frame >= newest);
+    predictorPlayers = predictorPlayers.filter(p => p.frame >= newest);
+
+    if (!predictorEnabled) return;
+
+    const whitish = predictorBalls.filter(b => b.fill.indexOf("255,255,255") >= 0);
+    const balls = whitish.length ? whitish : predictorBalls;
+    if (!balls.length) return;
+
+    for (const ball of balls) {
+        let best = null, bestD = Infinity;
+        for (const p of predictorPlayers) {
+            const d = Math.hypot(p.x - ball.x, p.y - ball.y);
+            if (d < bestD) { bestD = d; best = p; }
+        }
+        if (!best) continue;
+        if (bestD > ball.r + best.r + PREDICT_CONTACT * ball.scale) continue;
+
+        let dx = ball.x - best.x;
+        let dy = ball.y - best.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        dx /= dist;
+        dy /= dist;
+
+        const len = PREDICT_LENGTH * ball.scale;
+        const ex = ball.x + dx * len;
+        const ey = ball.y + dy * len;
+        const ah = 13 * ball.scale;
+
+        ctx.save();
+        ctx.strokeStyle = PREDICT_COLOR;
+        ctx.fillStyle = PREDICT_COLOR;
+        ctx.lineWidth = Math.max(2, 2.5 * ball.scale);
+        ctx.setLineDash([10 * ball.scale, 8 * ball.scale]);
+        ctx.beginPath();
+        ctx.moveTo(ball.x + dx * ball.r * 1.3, ball.y + dy * ball.r * 1.3);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.beginPath();
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(ex - dx * ah - dy * ah * 0.55, ey - dy * ah + dx * ah * 0.55);
+        ctx.lineTo(ex - dx * ah + dy * ah * 0.55, ey - dy * ah - dx * ah * 0.55);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(ball.x, ball.y, ball.r + 4 * ball.scale, 0, Math.PI * 2);
+        ctx.lineWidth = Math.max(1.5, 1.5 * ball.scale);
+        ctx.stroke();
+        ctx.restore();
+    }
+}
+
+function togglePredictor() {
+    predictorEnabled = !predictorEnabled;
+    localStorage.setItem("predictor", predictorEnabled ? "1" : "0");
+    updatePredictorButton();
+    if (predictorEnabled) setupPredictor();
+}
+
+function updatePredictorButton() {
+    const btn = getByDataHook('predict-toggle');
+    if (!btn) return;
+    btn.style.background = predictorEnabled ? "#2b6f86" : "";
+    btn.style.opacity = predictorEnabled ? "1" : "0.55";
+}
+
 ///////////////////////////////////////// MAIN /////////////////////////////////////////
 
 var checkLoaderInterval = setInterval(checkLoader, 1000);
@@ -114,11 +293,6 @@ function init() {
     document.querySelector('.header').remove();
 
     document.querySelector("meta[name=viewport]").setAttribute('content', 'width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=0');
-
-    //const viewportTag = document.createElement('meta');
-    //viewportTag.name = 'viewport';
-    //viewportTag.content = 'width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=0';
-    //gameFrame.document.head.appendChild(viewportTag);
 
     setupCountryFilter();
     setupControls();
@@ -163,7 +337,7 @@ function insertAfter(e, n) {
 
 function pickRandom(arr) {
     if (!Array.isArray(arr) || arr.length === 0) {
-        return null; // Return null for invalid input or empty array
+        return null;
     }
 
     const randomIndex = Math.floor(Math.random() * arr.length);
@@ -216,13 +390,11 @@ function copyright(s) {
 
 function updateUI() {
     if (body.querySelector('.choose-nickname-view')) {
-        //Chose nickname
         showControls(false);
         copyright(true);
         console.log("PAGE_LOADED")
     }
     if (body.querySelector('.roomlist-view')) {
-        //Roomlist
         copyright(false);
         firstTime = true;
         if (!getByDataHook('search')) createSearchbar();
@@ -233,11 +405,9 @@ function updateUI() {
         showControls(false);
         destroyBallTrail();
     } else if (body.querySelector('.create-room-view')) {
-        //Create room
         copyright(true);
         showControls(false);
     } else if (body.querySelector('.settings-view')) {
-        //Settings
         copyright(false);
         if (inputOptionsHandler.getAttribute("hidden") != null) {
             showControls(false);
@@ -253,7 +423,6 @@ function updateUI() {
         if (!getByDataHook('newinputbtn')) createInputButton();
         canResetJoystick = true;
     } else if (body.querySelector('.g-recaptcha-response')) {
-        //Captha
         copyright(false);
         showControls(false);
         resetJoystick();
@@ -411,6 +580,16 @@ function setupGameUI() {
         body.querySelector('.sound-button-container').parentNode.prepend(button);
     }
 
+    if (!getByDataHook('predict-toggle')) {
+        const pbtn = document.createElement("button");
+        pbtn.setAttribute("data-hook", "predict-toggle");
+        pbtn.setAttribute("style", "display: flex; justify-content: center; align-items: center;");
+        pbtn.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round"><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="5" r="2.5"/><line x1="7.2" y1="16.8" x2="16.8" y2="7.2"/><line x1="11" y1="13" x2="20" y2="13" stroke-dasharray="2 2"/></svg>';
+        pbtn.addEventListener("click", togglePredictor);
+        body.querySelector('.sound-button-container').parentNode.prepend(pbtn);
+    }
+    updatePredictorButton();
+
     if (firstTime) {
         body.querySelector('.drag').remove();
         const statsViewContainer = body.querySelector('.stats-view-container');
@@ -431,7 +610,7 @@ function setupGameUI() {
     input.focus();
     input.value = msg;
 
-        input.dispatchEvent(new KeyboardEvent("keydown", {
+    input.dispatchEvent(new KeyboardEvent("keydown", {
         key: "Enter",
         bubbles: true,
         cancelable: true,
@@ -684,21 +863,18 @@ function checkGamepadState(gamepad) {
     const axes = gamepad.axes;
     const buttons = gamepad.buttons;
 
-    // Check the digital stick (assuming 8 positions)
     const digitalStickState = getDigitalStickState(axes[0], axes[1]);
     if (digitalStickState.changed) {
       emulateKeys(digitalStickState.direction);
       previousDigitalStickState = digitalStickState.direction;
     }
 
-    // Check the analog stick (assuming 2 positions)
     const analogStickState = getAnalogStickState(axes[2], axes[3]);
     if (analogStickState.changed) {
       emulateKeys(analogStickState.direction);
       previousAnalogStickState = analogStickState.direction;
     }
 
-    // Check if the X button is pressed
     if ((buttons[0].pressed || buttons[2].pressed) && !isXButtonPressed) {
       kick("keydown");
       isXButtonPressed = true;
@@ -707,14 +883,13 @@ function checkGamepadState(gamepad) {
       isXButtonPressed = false;
     }
 
-    // Recursively check for changes
     checkGamepadState(navigator.getGamepads()[gamepad.index]);
   });
 }
 
 function getDigitalStickState(x, y) {
   const threshold = 0.5;
-  const centerThreshold = 0.1; // Adjust this threshold for center detection
+  const centerThreshold = 0.1;
 
   if (Math.abs(x) < centerThreshold && Math.abs(y) < centerThreshold) {
     return { changed: previousDigitalStickState !== "Center", direction: "Center" };
@@ -730,7 +905,7 @@ function getDigitalStickState(x, y) {
 
 function getAnalogStickState(x, y) {
   const threshold = 0.5;
-  const centerThreshold = 0.1; // Adjust this threshold for center detection
+  const centerThreshold = 0.1;
 
   if (Math.abs(x) < centerThreshold && Math.abs(y) < centerThreshold) {
     return { changed: previousAnalogStickState !== "Center", direction: "Center" };
@@ -751,180 +926,3 @@ function getDirection(x, y) {
   const directions = ["d", "sd", "s", "sa", "a", "aw", "w", "wd"];
   return directions[sector];
 }
-
-
-///////////////////////////////////////// TRAYECTORIA DEL BALÓN (CON REBOTES) /////////////////////////////////////////
-
-(function setupBallTrajectory() {
-    const trajectoryCanvas = document.createElement('canvas');
-    trajectoryCanvas.id = 'ball-trajectory-overlay';
-    trajectoryCanvas.style.position = 'absolute';
-    trajectoryCanvas.style.top = '0';
-    trajectoryCanvas.style.left = '0';
-    trajectoryCanvas.style.pointerEvents = 'none';
-    trajectoryCanvas.style.zIndex = '150';
-    document.body.appendChild(trajectoryCanvas);
-
-    let ballHistory = [];
-    const MAX_HISTORY = 25;
-    let gameCanvas = null;
-    let hooked = false;
-
-    function findGameCanvas() {
-        try {
-            return gameFrame.document.querySelector('canvas');
-        } catch {
-            return null;
-        }
-    }
-
-    function resizeOverlay() {
-        if (!gameCanvas) return;
-        try {
-            const iframeEl = document.querySelector('.gameframe');
-            const iframeRect = iframeEl.getBoundingClientRect();
-            const canvasRectInIframe = gameCanvas.getBoundingClientRect();
-            trajectoryCanvas.style.left = (iframeRect.left + canvasRectInIframe.left) + 'px';
-            trajectoryCanvas.style.top = (iframeRect.top + canvasRectInIframe.top) + 'px';
-            trajectoryCanvas.width = canvasRectInIframe.width;
-            trajectoryCanvas.height = canvasRectInIframe.height;
-        } catch {}
-    }
-
-    function hookCanvasDrawing() {
-        if (hooked || !gameCanvas) return;
-        try {
-            const ctx2d = gameFrame.CanvasRenderingContext2D.prototype;
-            const originalArc = ctx2d.arc;
-
-            ctx2d.arc = function(x, y, radius, ...rest) {
-                if (radius >= 5 && radius <= 12 && this.canvas === gameCanvas) {
-                    window.__haxballBallPos = { x, y, t: performance.now() };
-                }
-                return originalArc.call(this, x, y, radius, ...rest);
-            };
-            hooked = true;
-        } catch (e) {
-            console.log('No se pudo enganchar el canvas:', e);
-        }
-    }
-
-    function updateHistory() {
-        if (window.__haxballBallPos) {
-            const pos = window.__haxballBallPos;
-            const last = ballHistory[ballHistory.length - 1];
-            if (!last || last.x !== pos.x || last.y !== pos.y) {
-                ballHistory.push(pos);
-                if (ballHistory.length > MAX_HISTORY) ballHistory.shift();
-            }
-        }
-    }
-
-    // Calcula los segmentos de una línea que rebota (reflexión especular)
-    // dentro de una caja de ancho w y alto h, partiendo de (x,y) en dirección
-    // (dx,dy), hasta recorrer una distancia total maxDist.
-    function computeBouncePath(x, y, dx, dy, w, h, maxDist) {
-        const segments = [];
-        const speed = Math.hypot(dx, dy);
-        if (speed < 0.0001) return segments;
-
-        let vx = dx / speed;
-        let vy = dy / speed;
-        let cx = x, cy = y;
-        let remaining = maxDist;
-        let bounces = 0;
-
-        while (remaining > 0.5 && bounces < 8) {
-            let tx = Infinity, ty = Infinity;
-            if (vx > 0) tx = (w - cx) / vx;
-            else if (vx < 0) tx = (0 - cx) / vx;
-            if (vy > 0) ty = (h - cy) / vy;
-            else if (vy < 0) ty = (0 - cy) / vy;
-
-            const t = Math.min(tx, ty, remaining);
-            const nx = cx + vx * t;
-            const ny = cy + vy * t;
-            segments.push({ x1: cx, y1: cy, x2: nx, y2: ny });
-
-            remaining -= t;
-            cx = nx; cy = ny;
-            if (remaining <= 0.5) break;
-
-            if (Math.abs(t - tx) < 1e-6) vx = -vx;
-            if (Math.abs(t - ty) < 1e-6) vy = -vy;
-            bounces++;
-        }
-        return segments;
-    }
-
-    function drawTrajectory() {
-        if (!trajectoryCanvas.width || !trajectoryCanvas.height) {
-            requestAnimationFrame(drawTrajectory);
-            return;
-        }
-        const ctx = trajectoryCanvas.getContext('2d');
-        ctx.clearRect(0, 0, trajectoryCanvas.width, trajectoryCanvas.height);
-
-        // Estela de posiciones pasadas
-        ballHistory.forEach((p, i) => {
-            ctx.globalAlpha = (i + 1) / ballHistory.length * 0.6;
-            ctx.fillStyle = 'yellow';
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
-            ctx.fill();
-        });
-
-        // Predicción con rebotes (extrapolación + reflexión en los bordes)
-        if (ballHistory.length >= 2) {
-            const p1 = ballHistory[ballHistory.length - 2];
-            const p2 = ballHistory[ballHistory.length - 1];
-            const dt = p2.t - p1.t;
-            if (dt > 0) {
-                const vx = (p2.x - p1.x) / dt;
-                const vy = (p2.y - p1.y) / dt;
-                const reachMs = 700; // cuánto tiempo "hacia adelante" predice en total (ajustable)
-                const speed = Math.hypot(vx, vy);
-
-                if (speed > 0.0005) { // evita predecir si la pelota está prácticamente quieta
-                    const totalDist = speed * reachMs;
-                    const segments = computeBouncePath(
-                        p2.x, p2.y, vx, vy,
-                        trajectoryCanvas.width, trajectoryCanvas.height,
-                        totalDist
-                    );
-                    ctx.lineWidth = 2;
-                    segments.forEach((seg, i) => {
-                        // cada rebote se dibuja un poco más tenue que el anterior
-                        ctx.globalAlpha = Math.max(0.25, 0.8 - i * 0.15);
-                        ctx.strokeStyle = i === 0 ? 'red' : 'orange';
-                        ctx.beginPath();
-                        ctx.moveTo(seg.x1, seg.y1);
-                        ctx.lineTo(seg.x2, seg.y2);
-                        ctx.stroke();
-                    });
-                }
-            }
-        }
-        ctx.globalAlpha = 1;
-        requestAnimationFrame(drawTrajectory);
-    }
-
-    function init() {
-        try {
-            gameCanvas = findGameCanvas();
-            if (!gameCanvas) {
-                setTimeout(init, 1000);
-                return;
-            }
-            hookCanvasDrawing();
-            resizeOverlay();
-            window.addEventListener('resize', resizeOverlay);
-            setInterval(() => { updateHistory(); resizeOverlay(); }, 16);
-            drawTrajectory();
-        } catch (e) {
-            console.log('Error iniciando trayectoria:', e);
-        }
-    }
-
-    setTimeout(init, 2000);
-})();
